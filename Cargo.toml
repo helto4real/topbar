@@ -1,0 +1,40 @@
+[package]
+name = "topbar"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Status bar for Hyprland with one-minute graphs, in Catppuccin Mocha"
+license = "MIT"
+repository = "https://github.com/helto4real/topbar"
+publish = false
+
+[dependencies]
+cairo-rs = "0.22.11"
+calloop = { version = "0.14", features = ["signals"] }
+calloop-wayland-source = "0.4"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+libc = "0.2.192"
+libpulse-binding = "2.30.1"
+nvml-wrapper = "0.13.0"
+pango = { version = "0.22.9", features = ["v1_44"] }
+pangocairo = "0.22.9"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
+toml = "1.2.3"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+zbus = "5"
+
+[features]
+# Ritar baren till en PNG utan Wayland. Används av examples/render.rs.
+png = ["cairo-rs/png"]
+
+[[example]]
+name = "render"
+required-features = ["png"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

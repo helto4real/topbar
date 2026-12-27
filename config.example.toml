@@ -1,0 +1,42 @@
+# Kopiera till ~/.config/topbar/config.toml. Det som utelämnas får sitt förval.
+# Ladda om med: killall -SIGUSR2 topbar
+
+font = "Iosevka Nerd Font"
+
+# Skrivbordets namn eller nummer, och vad det ska heta i baren. Namnet går före numret.
+[workspaces]
+1 = "dev"
+2 = "www"
+3 = "chat"
+4 = "doc"
+5 = "tasks"
+6 = "noname"
+7 = "ai"
+8 = "vid"
+9 = "gfx"
+10 = "msc"
+
+# Körs när du klickar, eller scrollar på volymen.
+[commands]
+volume = "ghostty --class=Wiremix -e wiremix"
+volume_up = "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+"
+volume_down = "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
+cpu = "ghostty -e btop"
+gpu = "ghostty -e nvtop"
+vram = "ghostty -e nvtop"
+bluetooth = "~/.config/scripts/connect_shokz.sh"
+
+# Gräns för gult och rött. Disken räknar ledigt utrymme, så där är lågt farligt.
+[limits]
+disk = [30, 15]
+temperature = [65, 80]
+cpu = [65, 85]
+memory = [70, 85]
+gpu = [75, 90]
+vram = [75, 90]
+
+[disk]
+path = "/"
+
+[bluetooth]
+device = "OpenRun Pro 2" # står i hjälprutan

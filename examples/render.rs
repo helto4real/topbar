@@ -1,0 +1,101 @@
+//! Ritar baren i några lägen till PNG-filer, för att jämföra med `mockups/index.html`.
+//!
+//!     cargo run --features png --example render -- KATALOG
+
+use cairo::{Context, Format, ImageSurface};
+use chrono::NaiveDate;
+use std::{env, error::Error, fs::File, path::PathBuf};
+use topbar::{
+    config::Config,
+    render::{self, Scene, Target, Tooltip},
+    state::{
+        Audio, Bluetooth, Gpu, Holder, Kind, Meter, Queue, State, System, Temperature, Update, Usage,
+        Workspace,
+    },
+    tooltip,
+};
+
+const WIDTH: f64 = 3072.0;
+const SCALE: f64 = 1.25;
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let dir = PathBuf::from(env::args_os().nth(1).ok_or("ange en katalog")?);
+    let config = Config::load("config.example.toml".as_ref())?;
+    let now = NaiveDate::from_ymd_opt(2026, 12, 27).and_then(|d| d.and_hms_opt(18, 44, 0)).ok_or("tid")?;
+
+    let rest = Queue::plain(Holder::Free);
+    let llm = Queue {
+        holder: Holder::Busy(Kind::Llm),
+        age: 63,
+        stalled: false,
+        waiting: 3,
+        next: vec![(Kind::Comfy, 1), (Kind::Imagine, 2)],
+    };
+    let failed = Queue { waiting: 1, ..Queue::plain(Holder::Failed) };
+    // cpu, temperatur, minne, gpu, vram, disk
+    let calm = ([3, 34], 15.4, 0, 3.1, 28);
+    let scenes = [
+        ("vila", calm, rest.clone(), 1),
+        ("llm", ([14, 48], 22.6, 87, 12.9, 28), llm, 2),
+        ("rott", ([99, 91], 58.9, 99, 15.6, 9), failed, 1),
+    ];
+    for (name, busy, queue, active) in scenes {
+        let mut state = State { bluetooth: Bluetooth::Disconnected, ..State::default() };
+        state.workspaces = ["DEV", "WWW", "CHAT", "DOC", "TASKS"]
+            .iter()
+            .zip(1..)
+            .map(|(name, id)| Workspace {
+                id,
+                name: (*name).into(),
+                active: id == active,
+                urgent: id == 3 && active == 1 && busy != calm,
+            })
+            .collect();
+        state.audio = Some(Audio { percent: 54, muted: false, bluetooth: false });
+        for second in 0..60 {
+            let late = second >= 46;
+            feed(&mut state, if late { busy } else { calm }, second);
+            state.queue = if late { queue.clone() } else { rest.clone() };
+        }
+        let hover = Target::Workspace(4);
+        let scene =
+            Scene { state: &state, config: &config, now, hover: Some(&hover), width: WIDTH, scale: SCALE };
+        save(&dir.join(format!("{name}.png")), WIDTH, 32.0, |cr| drop(render::bar(cr, &scene)))?;
+        for (tip, target) in
+            [("klocka", Target::Clock), ("ko", Target::Queue), ("cpu", Target::Meter(Meter::Cpu))]
+        {
+            let markup = tooltip::markup(&target, &state, &config, now.date()).ok_or("text")?;
+            let tooltip = Tooltip::new(markup, &config.font, SCALE);
+            let (width, height) = (f64::from(tooltip.width), f64::from(tooltip.height));
+            save(&dir.join(format!("{name}-{tip}.png")), width, height, |cr| tooltip.draw(cr, SCALE))?;
+        }
+    }
+    Ok(())
+}
+
+type Load = ([u32; 2], f64, u32, f64, u32);
+
+fn feed(state: &mut State, ([cpu, celsius], memory, gpu, vram, disk): Load, second: u32) {
+    let bytes = |gib: f64| (gib * f64::from(1 << 30)) as u64;
+    let wobble = [0, 2, 1, 4, 1, 0, 3][second as usize % 7];
+    state.apply(Update::Gpu(Some(Gpu {
+        usage: if gpu > 0 { gpu.saturating_sub(wobble) } else { 0 },
+        memory: Usage { used: bytes(vram), total: bytes(16.0) },
+    })));
+    state.apply(Update::Tick(System {
+        cpu: Some(cpu.saturating_sub(wobble)),
+        temperature: Some(Temperature { celsius, sensor: "coretemp, Package id 0".into() }),
+        memory: Some(Usage { used: bytes(memory), total: bytes(62.2) }),
+        disk: Some(disk),
+    }));
+}
+
+fn save(path: &PathBuf, width: f64, height: f64, draw: impl FnOnce(&Context)) -> Result<(), Box<dyn Error>> {
+    let image = ImageSurface::create(Format::ARgb32, (width * SCALE) as i32, (height * SCALE) as i32)?;
+    let cr = Context::new(&image)?;
+    cr.scale(SCALE, SCALE);
+    draw(&cr);
+    drop(cr);
+    image.write_to_png(&mut File::create(path)?)?;
+    Ok(())
+}
