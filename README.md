@@ -2,6 +2,8 @@
 
 A status bar for Hyprland, written in Rust. One process, no scripts. Colors are Catppuccin Mocha.
 
+![A desktop with the bar at the top and a dark ring of stone blocks as wallpaper](docs/desktop.jpg)
+
 ![The right half of the bar: volume, Bluetooth, disk, CPU, memory and GPU with one-minute graphs](docs/topbar.png)
 
 ## What it shows
@@ -73,4 +75,5 @@ cargo run --features png --example render -- /tmp   # draw the bar to PNG files,
 ## License
 
 MIT, see [LICENSE](LICENSE). The mockup embeds a few characters of Iosevka Nerd Font, which has its own
-license, the SIL Open Font License 1.1.
+license, the SIL Open Font License 1.1. The wallpaper in the pictures was
+rendered for this project and has the same license as the code.
