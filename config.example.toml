@@ -25,6 +25,8 @@ cpu = "ghostty -e btop"
 gpu = "ghostty -e nvtop"
 vram = "ghostty -e nvtop"
 bluetooth = "~/.config/scripts/connect_shokz.sh"
+# Ger en liten knapp till vänster om GPU-kön, som laddar ur modellen i Imagines proxy.
+# unload = "~/imagine/start-proxy.sh --unload"
 
 # Gräns för gult och rött. Disken räknar ledigt utrymme, så där är lågt farligt.
 [limits]

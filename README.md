@@ -16,7 +16,7 @@ A status bar for Hyprland, written in Rust. One process, no scripts. Colors are 
   Values turn yellow and then red at limits you set.
 - **GPU queue.** Which program the Imagine proxy has given the GPU to, and what is waiting. The
   colored line under the GPU graph shows who had it: blue for LLM, peach for Imagine, green for
-  ComfyUI.
+  ComfyUI. Set `unload` under `[commands]` for a small button that unloads the resting model.
 
 Everything has a tooltip. Sound, Bluetooth and workspaces are updated when they change. The rest is
 read once a second, straight from the kernel and the NVIDIA driver.

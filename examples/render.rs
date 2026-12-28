@@ -20,7 +20,8 @@ const SCALE: f64 = 1.25;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(env::args_os().nth(1).ok_or("ange en katalog")?);
-    let config = Config::load("config.example.toml".as_ref())?;
+    let mut config = Config::load("config.example.toml".as_ref())?;
+    config.commands.unload = "true".into();
     let now = NaiveDate::from_ymd_opt(2026, 12, 27).and_then(|d| d.and_hms_opt(18, 44, 0)).ok_or("tid")?;
 
     let rest = Queue::plain(Holder::Free);
@@ -31,12 +32,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         waiting: 3,
         next: vec![(Kind::Comfy, 1), (Kind::Imagine, 2)],
     };
+    let idle = Queue { age: 12, ..Queue::plain(Holder::Idle(Kind::Llm)) };
     let failed = Queue { waiting: 1, ..Queue::plain(Holder::Failed) };
     // cpu, temperatur, minne, gpu, vram, disk
     let calm = ([3, 34], 15.4, 0, 3.1, 28);
     let scenes = [
         ("vila", calm, rest.clone(), 1),
         ("llm", ([14, 48], 22.6, 87, 12.9, 28), llm, 2),
+        ("urladdning", ([3, 34], 22.6, 0, 12.9, 28), idle, 2),
         ("rott", ([99, 91], 58.9, 99, 15.6, 9), failed, 1),
     ];
     for (name, busy, queue, active) in scenes {
@@ -57,13 +60,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             feed(&mut state, if late { busy } else { calm }, second);
             state.queue = if late { queue.clone() } else { rest.clone() };
         }
-        let hover = Target::Workspace(4);
+        let hover = if name == "urladdning" { Target::Unload } else { Target::Workspace(4) };
         let scene =
             Scene { state: &state, config: &config, now, hover: Some(&hover), width: WIDTH, scale: SCALE };
         save(&dir.join(format!("{name}.png")), WIDTH, 32.0, |cr| drop(render::bar(cr, &scene)))?;
-        for (tip, target) in
-            [("klocka", Target::Clock), ("ko", Target::Queue), ("cpu", Target::Meter(Meter::Cpu))]
-        {
+        for (tip, target) in [
+            ("klocka", Target::Clock),
+            ("ko", Target::Queue),
+            ("knapp", Target::Unload),
+            ("cpu", Target::Meter(Meter::Cpu)),
+        ] {
             let markup = tooltip::markup(&target, &state, &config, now.date()).ok_or("text")?;
             let tooltip = Tooltip::new(markup, &config.font, SCALE);
             let (width, height) = (f64::from(tooltip.width), f64::from(tooltip.height));

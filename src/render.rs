@@ -28,12 +28,15 @@ const DIGIT: f64 = FONT_SIZE / 2.0;
 const GRAPH: f64 = 80.0;
 const LEVEL_BOX: f64 = 32.0;
 const VOLUME_ICON: f64 = 13.0;
+const BUTTON: f64 = 22.0;
 
 /// Det pekaren kan träffa.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Workspace(i64),
     Clock,
+    /// Knappen som laddar ur modellen från GPU:n.
+    Unload,
     Queue,
     Bluetooth,
     Meter(Meter),
@@ -67,10 +70,11 @@ enum Module {
     Meter(Meter),
     Bluetooth,
     Gap,
+    Unload,
     Queue,
 }
 
-const RIGHT: [Module; 11] = [
+const RIGHT: [Module; 12] = [
     Module::Meter(Meter::Volume),
     Module::Bluetooth,
     Module::Gap,
@@ -79,6 +83,7 @@ const RIGHT: [Module; 11] = [
     Module::Meter(Meter::Cpu),
     Module::Meter(Meter::Memory),
     Module::Gap,
+    Module::Unload,
     Module::Queue,
     Module::Meter(Meter::Gpu),
     Module::Meter(Meter::Vram),
@@ -183,7 +188,11 @@ impl Bar<'_> {
             Module::Gap => 22.0,
             Module::Bluetooth if self.scene.state.bluetooth_color().is_none() => 0.0,
             Module::Bluetooth => 1.0 + 28.0 + self.pen.text(BLUETOOTH, false).width,
-            Module::Queue => 1.0 + 28.0 + self.queue_text().iter().map(|(text, _)| text.width).sum::<f64>(),
+            Module::Unload if !self.has_unload() => 0.0,
+            Module::Unload => 1.0 + 4.0 + BUTTON,
+            Module::Queue => {
+                self.queue_lead() + 14.0 + self.queue_text().iter().map(|(text, _)| text.width).sum::<f64>()
+            }
             Module::Meter(meter) => {
                 1.0 + 10.0
                     + self.label(meter).width
@@ -198,8 +207,11 @@ impl Bar<'_> {
 
     fn module(&self, module: Module, x: f64, width: f64, hits: &mut Vec<Hit>) {
         let (pen, state) = (&self.pen, self.scene.state);
-        pen.fill(theme::SURFACE0, 1.0);
-        pen.rect(x, AIR, pen.snap(x) + pen.thickness(1.0), FLOOR);
+        // Knappen hör ihop med kön, så mellan dem går inget streck.
+        if !(matches!(module, Module::Queue) && self.has_unload()) {
+            pen.fill(theme::SURFACE0, 1.0);
+            pen.rect(x, AIR, pen.snap(x) + pen.thickness(1.0), FLOOR);
+        }
         let target = match module {
             Module::Gap => return,
             Module::Bluetooth => {
@@ -208,8 +220,12 @@ impl Bar<'_> {
                 }
                 Target::Bluetooth
             }
+            Module::Unload => {
+                self.unload(x + 5.0);
+                Target::Unload
+            }
             Module::Queue => {
-                let mut x = x + 15.0;
+                let mut x = x + self.queue_lead();
                 for (text, color) in self.queue_text() {
                     pen.draw(&text, x, color);
                     x += text.width;
@@ -222,6 +238,36 @@ impl Bar<'_> {
             }
         };
         hits.push(Hit { left: x, right: x + width, target });
+    }
+
+    fn has_unload(&self) -> bool {
+        !self.scene.config.commands.unload.trim().is_empty()
+    }
+
+    /// Luften före köns text, och strecket om det är ett.
+    fn queue_lead(&self) -> f64 {
+        if self.has_unload() { 6.0 } else { 15.0 }
+    }
+
+    fn unload(&self, x: f64) {
+        let (pen, state) = (&self.pen, self.scene.state);
+        let ready = state.unload_blocked().is_none();
+        let hovered = ready && self.scene.hover == Some(&Target::Unload);
+        if hovered {
+            pen.fill(theme::SURFACE0, 1.0);
+            pen.round(x, AIR, x + BUTTON, FLOOR, 4.0);
+            let _ = self.cr.fill();
+        }
+        let color = match (state.unloading, ready, hovered) {
+            (true, ..) => theme::PEACH,
+            (_, false, _) => theme::SURFACE1,
+            (_, _, true) => theme::TEXT,
+            _ => theme::SUBTEXT0,
+        };
+        let icon = pen.text(EJECT, false);
+        let ink = icon.layout.extents().0;
+        let middle = f64::from(ink.x()) + f64::from(ink.width()) / 2.0;
+        pen.draw(&icon, x + BUTTON / 2.0 - middle / f64::from(pango::SCALE), color);
     }
 
     fn queue_text(&self) -> Vec<(Text, Color)> {
@@ -351,6 +397,7 @@ impl Bar<'_> {
 }
 
 const BLUETOOTH: &str = "\u{f294}";
+const EJECT: &str = "\u{f01ea}";
 
 fn tail_width(meter: Meter) -> f64 {
     match meter {
@@ -552,14 +599,17 @@ mod tests {
     }
 
     fn draw(state: &State, width: f64, scale: f64) -> (Vec<Hit>, Vec<u8>) {
-        let config = Config::default();
+        draw_with(&Config::default(), state, width, scale)
+    }
+
+    fn draw_with(config: &Config, state: &State, width: f64, scale: f64) -> (Vec<Hit>, Vec<u8>) {
         let now = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap().and_hms_opt(18, 44, 0).unwrap();
         let mut image =
             ImageSurface::create(Format::ARgb32, (width * scale) as i32, (32.0 * scale) as i32).unwrap();
         let hits = {
             let cr = Context::new(&image).unwrap();
             cr.scale(scale, scale);
-            bar(&cr, &Scene { state, config: &config, now, hover: None, width, scale })
+            bar(&cr, &Scene { state, config, now, hover: None, width, scale })
         };
         let data = image.data().unwrap().to_vec();
         (hits, data)
@@ -604,6 +654,20 @@ mod tests {
         state.bluetooth = Bluetooth::NoController;
         let (hits, _) = draw(&state, 3072.0, 1.25);
         assert!(!hits.iter().any(|hit| hit.target == Target::Bluetooth));
+    }
+
+    #[test]
+    fn unload_button_sits_left_of_the_queue_when_there_is_a_command() {
+        let mut state = state(3);
+        assert!(!draw(&state, 3072.0, 1.25).0.iter().any(|hit| hit.target == Target::Unload));
+        let mut config = Config::default();
+        config.commands.unload = "x".into();
+        let (hits, _) = draw_with(&config, &state, 3072.0, 1.25);
+        let button = place(&hits, &Target::Unload);
+        assert!((button.1 - place(&hits, &Target::Queue).0).abs() < 1e-6);
+        // Den står kvar medan den är tryckt, så att den inte hoppar undan under pekaren.
+        state.unloading = true;
+        assert_eq!(place(&draw_with(&config, &state, 3072.0, 1.25).0, &Target::Unload), button);
     }
 
     #[test]

@@ -23,6 +23,10 @@ pub fn markup(target: &Target, state: &State, config: &Config, today: NaiveDate)
         Target::Workspace(_) => return None,
         Target::Clock => calendar(today),
         Target::Queue => queue(&state.queue),
+        Target::Unload => match state.unload_blocked() {
+            Some(why) => format!("{}\n{}", span("Unload model", theme::SUBTEXT0), span(why, theme::SUBTEXT0)),
+            None => "Unload model".into(),
+        },
         Target::Bluetooth => escape(&bluetooth(state, config)?),
         Target::Meter(Meter::Volume) => match percent(Meter::Volume) {
             Some(volume) => format!("Volume: {volume}"),
@@ -71,14 +75,7 @@ fn clock(seconds: u64) -> String {
 }
 
 fn queue(queue: &Queue) -> String {
-    let recovery = match queue.holder {
-        Holder::Failed => Some("The next request tries again."),
-        Holder::Stopped => Some("Restart the proxy."),
-        Holder::Unavailable => Some("The proxy's coordinator socket does not answer."),
-        Holder::Off => Some("Start it with ./start-proxy.sh"),
-        _ => None,
-    };
-    if let Some(recovery) = recovery {
+    if let Some(recovery) = queue.recovery() {
         return format!("{}\n\n{}", span(queue.word(), queue.color()), span(recovery, theme::SUBTEXT0));
     }
     let label = |text: &str| span(&format!("{text:<6}"), theme::SUBTEXT0);

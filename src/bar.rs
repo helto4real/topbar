@@ -5,7 +5,7 @@ use crate::{
     config::{Commands, Config},
     render::{self, HEIGHT, Hit, Scene, TOOLTIP_GAP, Target, Tooltip, target_at, whole_step},
     sources::{self, hyprland, system::DiskPath},
-    state::{Meter, State},
+    state::{Meter, State, Update},
     tooltip,
 };
 use cairo::{Context, Format, ImageSurface};
@@ -150,6 +150,8 @@ struct Hover {
     surface: WlSurface,
     x: f64,
     target: Option<Target>,
+    /// Pekaren visar en hand.
+    clickable: bool,
 }
 
 struct App {
@@ -167,6 +169,7 @@ struct App {
     scrolled: f64,
     pointer: Option<(WlSeat, ThemedPointer)>,
 
+    updates: channel::Sender<Update>,
     signal: LoopSignal,
     handle: LoopHandle<'static, App>,
     qh: QueueHandle<App>,
@@ -205,6 +208,7 @@ pub fn run(config_path: PathBuf) -> Result<()> {
 
     let shm = Shm::bind(&globals, &qh)?;
     let disk = Arc::new(Mutex::new(config.disk.path.clone()));
+    let (updates, inbox) = channel::channel();
     let mut app = App {
         config,
         config_path,
@@ -217,6 +221,7 @@ pub fn run(config_path: PathBuf) -> Result<()> {
         hover: None,
         scrolled: 0.0,
         pointer: None,
+        updates: updates.clone(),
         signal: events.get_signal(),
         handle: handle.clone(),
         qh: qh.clone(),
@@ -233,7 +238,6 @@ pub fn run(config_path: PathBuf) -> Result<()> {
         fractional: globals.bind(&qh, 1..=1, NoEvents)?,
     };
 
-    let (updates, inbox) = channel::channel();
     handle.insert_source(inbox, |event, _, app| {
         if let Event::Msg(update) = event {
             app.state.apply(update);
@@ -423,14 +427,19 @@ impl App {
         let Some(hover) = &self.hover else { return };
         let Some(index) = self.bar(&hover.surface) else { return };
         let target = target_at(&self.bars[index].hits, hover.x).map(|hit| hit.target.clone());
-        if target == hover.target {
+        let clickable = target.as_ref().is_some_and(|target| self.clickable(target));
+        let (moved, changed) = (target != hover.target, clickable != hover.clickable);
+        if let Some(hover) = &mut self.hover {
+            hover.target.clone_from(&target);
+            hover.clickable = clickable;
+        }
+        // Urladdningsknappen kan tändas och släckas medan pekaren står still.
+        if moved || changed {
+            self.set_cursor(clickable);
+        }
+        if !moved {
             return;
         }
-        let clickable = target.as_ref().is_some_and(|target| self.clickable(target));
-        if let Some(hover) = &mut self.hover {
-            hover.target = target.clone();
-        }
-        self.set_cursor(clickable);
         self.scrolled = 0.0;
         self.draw(index);
         self.cancel_timer();
@@ -457,19 +466,40 @@ impl App {
     }
 
     fn clickable(&self, target: &Target) -> bool {
-        matches!(target, Target::Workspace(_)) || !click_command(target, &self.config.commands).is_empty()
+        match target {
+            Target::Workspace(_) => true,
+            Target::Unload => self.state.unload_blocked().is_none(),
+            _ => !click_command(target, &self.config.commands).is_empty(),
+        }
     }
 
     fn click(&mut self) {
         let Some(target) = self.hover.as_ref().and_then(|hover| hover.target.clone()) else { return };
-        if let Target::Workspace(id) = target {
-            let workspace = self.state.workspaces.iter().find(|workspace| workspace.id == id);
-            if let Some(Err(e)) = workspace.map(hyprland::focus_workspace) {
-                eprintln!("topbar: kunde inte byta skrivbord: {e}");
+        match target {
+            Target::Workspace(id) => {
+                let workspace = self.state.workspaces.iter().find(|workspace| workspace.id == id);
+                if let Some(Err(e)) = workspace.map(hyprland::focus_workspace) {
+                    eprintln!("topbar: kunde inte byta skrivbord: {e}");
+                }
             }
-        } else {
-            command::run(click_command(&target, &self.config.commands));
+            Target::Unload => self.unload(),
+            _ => command::run(click_command(&target, &self.config.commands)),
         }
+    }
+
+    fn unload(&mut self) {
+        if self.state.unload_blocked().is_some() {
+            return;
+        }
+        self.state.unloading = true;
+        let updates = self.updates.clone();
+        command::run_then(&self.config.commands.unload, move |result| {
+            if let Err(e) = result {
+                complain(&format!("Modellen laddades inte ur.\n{e}"));
+            }
+            let _ = updates.send(Update::Unloaded);
+        });
+        self.redraw();
     }
 
     fn scroll(&mut self, axis: &AxisScroll) {
@@ -606,6 +636,7 @@ fn click_command<'a>(target: &Target, commands: &'a Commands) -> &'a str {
         Target::Meter(Meter::Gpu) => &commands.gpu,
         Target::Meter(Meter::Vram) => &commands.vram,
         Target::Bluetooth => &commands.bluetooth,
+        Target::Unload => &commands.unload,
         Target::Meter(Meter::Disk | Meter::Temperature | Meter::Memory)
         | Target::Workspace(_)
         | Target::Clock
@@ -827,8 +858,12 @@ impl PointerHandler for App {
             match &event.kind {
                 PointerEventKind::Enter { .. } => {
                     self.set_cursor(false);
-                    self.hover =
-                        Some(Hover { surface: event.surface.clone(), x: event.position.0, target: None });
+                    self.hover = Some(Hover {
+                        surface: event.surface.clone(),
+                        x: event.position.0,
+                        target: None,
+                        clickable: false,
+                    });
                     self.point();
                 }
                 PointerEventKind::Motion { .. } => {

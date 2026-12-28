@@ -30,6 +30,8 @@ pub struct Commands {
     pub gpu: String,
     pub vram: String,
     pub bluetooth: String,
+    /// Frigör GPU:n. Utan den visas ingen knapp.
+    pub unload: String,
 }
 
 /// Gult och rött läge i procent, för temperaturen i grader.
@@ -93,6 +95,7 @@ impl Default for Commands {
             gpu: "ghostty -e nvtop".into(),
             vram: "ghostty -e nvtop".into(),
             bluetooth: String::new(),
+            unload: String::new(),
         }
     }
 }

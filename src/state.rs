@@ -158,6 +158,35 @@ impl Queue {
         }
     }
 
+    /// Vad som får igång kön igen när den har stannat.
+    pub fn recovery(&self) -> Option<&'static str> {
+        match self.holder {
+            Holder::Failed => Some("The next request tries again."),
+            Holder::Stopped => Some("Restart the proxy."),
+            Holder::Unavailable => Some("The proxy's coordinator socket does not answer."),
+            Holder::Off => Some("Start it with ./start-proxy.sh"),
+            _ => None,
+        }
+    }
+
+    /// Varför det inte går att ladda ur modellen nu. Samma regler som knappen i Imagine: efter
+    /// ett misslyckat byte kan något hålla kvar GPU:n, och då är det urladdningen som hjälper.
+    fn unload_blocked(&self) -> Option<&'static str> {
+        match self.holder {
+            Holder::Free => Some("The GPU is free."),
+            Holder::Busy(Kind::Imagine) => Some("Imagine is working on the GPU."),
+            Holder::Busy(Kind::Comfy) => Some("ComfyUI is working on the GPU."),
+            Holder::Busy(Kind::Llm) => Some("The LLM is answering."),
+            Holder::LoadingLlm => Some("The LLM is loading."),
+            Holder::UnloadingLlm => Some("Unloading now."),
+            Holder::Switching => Some("The GPU is changing hands."),
+            Holder::Off => Some("The proxy is off."),
+            Holder::Stopped | Holder::Unavailable => self.recovery(),
+            Holder::Idle(_) | Holder::Failed if self.waiting > 0 => Some("Work is waiting for the GPU."),
+            Holder::Idle(_) | Holder::Failed => None,
+        }
+    }
+
     pub fn color(&self) -> Color {
         match self.holder {
             _ if self.stalled => theme::YELLOW,
@@ -211,6 +240,8 @@ pub enum Update {
     Audio(Option<Audio>),
     Bluetooth(Bluetooth),
     Queue(Queue),
+    /// Kommandot bakom urladdningsknappen är klart, oavsett hur det gick.
+    Unloaded,
     Workspaces(Vec<Workspace>),
 }
 
@@ -251,6 +282,8 @@ pub struct State {
     pub audio: Option<Audio>,
     pub bluetooth: Bluetooth,
     pub queue: Queue,
+    /// Urladdningsknappen är tryckt och kommandot är inte klart.
+    pub unloading: bool,
     pub workspaces: Vec<Workspace>,
     pub history: History,
 }
@@ -263,6 +296,7 @@ impl Default for State {
             audio: None,
             bluetooth: Bluetooth::default(),
             queue: Queue::plain(Holder::Off),
+            unloading: false,
             workspaces: Vec::new(),
             history: History::default(),
         }
@@ -280,8 +314,13 @@ impl State {
             Update::Audio(audio) => self.audio = audio,
             Update::Bluetooth(bluetooth) => self.bluetooth = bluetooth,
             Update::Queue(queue) => self.queue = queue,
+            Update::Unloaded => self.unloading = false,
             Update::Workspaces(workspaces) => self.workspaces = workspaces,
         }
+    }
+
+    pub fn unload_blocked(&self) -> Option<&'static str> {
+        if self.unloading { Some("Unloading now.") } else { self.queue.unload_blocked() }
     }
 
     fn remember(&mut self) {
@@ -443,6 +482,38 @@ mod tests {
         assert_eq!(state.bluetooth_color(), Some(theme::TEAL));
         state.bluetooth = Bluetooth::NoController;
         assert_eq!(state.bluetooth_color(), None);
+    }
+
+    /// Samma regler som knappen i Imagine.
+    #[test]
+    fn the_model_can_be_unloaded_only_while_the_gpu_rests() {
+        let ready = |holder| Queue::plain(holder).unload_blocked().is_none();
+        for kind in [Kind::Imagine, Kind::Comfy, Kind::Llm] {
+            assert!(ready(Holder::Idle(kind)) && !ready(Holder::Busy(kind)));
+        }
+        assert!(ready(Holder::Failed));
+        for holder in [
+            Holder::Free,
+            Holder::LoadingLlm,
+            Holder::UnloadingLlm,
+            Holder::Switching,
+            Holder::Stopped,
+            Holder::Unavailable,
+            Holder::Off,
+        ] {
+            assert!(!ready(holder), "{holder:?}");
+        }
+        let queue = Queue { waiting: 1, ..Queue::plain(Holder::Idle(Kind::Llm)) };
+        assert_eq!(queue.unload_blocked(), Some("Work is waiting for the GPU."));
+    }
+
+    #[test]
+    fn unloading_can_not_be_asked_for_twice() {
+        let queue = Queue::plain(Holder::Idle(Kind::Llm));
+        let mut state = State { queue, unloading: true, ..State::default() };
+        assert_eq!(state.unload_blocked(), Some("Unloading now."));
+        state.apply(Update::Unloaded);
+        assert_eq!(state.unload_blocked(), None);
     }
 
     #[test]
