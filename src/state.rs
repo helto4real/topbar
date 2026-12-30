@@ -4,6 +4,7 @@ use crate::{
     config::Limits,
     theme::{self, Color},
 };
+use serde::Deserialize;
 use std::collections::VecDeque;
 
 /// En punkt i sekunden ger en minut.
@@ -231,6 +232,32 @@ impl Queue {
     }
 }
 
+/// Hur många agenter i ttymux som gör vad. Ett antal som saknas är noll.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Agents {
+    /// Har en fråga till användaren.
+    pub waiting: u32,
+    pub working: u32,
+    pub subagents: u32,
+    /// Klara, men ingen har tittat än.
+    pub done: u32,
+    pub failed: u32,
+}
+
+impl Agents {
+    /// Robotens färg. En fråga går före allt annat.
+    pub fn color(&self) -> Color {
+        if self.waiting > 0 {
+            theme::YELLOW
+        } else if self.working > 0 {
+            theme::LAVENDER
+        } else {
+            theme::SURFACE2
+        }
+    }
+}
+
 /// Nyheter från källorna till händelseloopen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
@@ -243,6 +270,8 @@ pub enum Update {
     /// Kommandot bakom urladdningsknappen är klart, oavsett hur det gick.
     Unloaded,
     Workspaces(Vec<Workspace>),
+    /// `None` när ttymux inte är igång.
+    Agents(Option<Agents>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -285,6 +314,8 @@ pub struct State {
     /// Urladdningsknappen är tryckt och kommandot är inte klart.
     pub unloading: bool,
     pub workspaces: Vec<Workspace>,
+    /// `None` när ttymux inte är igång, då visas ingenting.
+    pub agents: Option<Agents>,
     pub history: History,
 }
 
@@ -298,6 +329,7 @@ impl Default for State {
             queue: Queue::plain(Holder::Off),
             unloading: false,
             workspaces: Vec::new(),
+            agents: None,
             history: History::default(),
         }
     }
@@ -316,6 +348,7 @@ impl State {
             Update::Queue(queue) => self.queue = queue,
             Update::Unloaded => self.unloading = false,
             Update::Workspaces(workspaces) => self.workspaces = workspaces,
+            Update::Agents(agents) => self.agents = agents,
         }
     }
 

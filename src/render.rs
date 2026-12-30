@@ -34,6 +34,8 @@ const BUTTON: f64 = 22.0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Workspace(i64),
+    /// Agenterna i ttymux.
+    Agents,
     Clock,
     /// Knappen som laddar ur modellen från GPU:n.
     Unload,
@@ -116,10 +118,11 @@ impl Bar<'_> {
         pen.rect(0.0, bottom - line, width, bottom);
 
         let mut hits = Vec::new();
-        self.workspaces(&mut hits);
+        let left = self.workspaces(&mut hits);
         let widths = RIGHT.map(|module| self.width_of(module));
         let start = width - widths.iter().sum::<f64>();
-        self.clock(start, &mut hits);
+        let limit = self.clock(start, &mut hits);
+        self.agents(left, limit, &mut hits);
         let mut x = start;
         for (module, width) in RIGHT.into_iter().zip(widths) {
             if width > 0.0 {
@@ -130,7 +133,8 @@ impl Bar<'_> {
         hits
     }
 
-    fn workspaces(&self, hits: &mut Vec<Hit>) {
+    /// Svarar var skrivborden slutar.
+    fn workspaces(&self, hits: &mut Vec<Hit>) -> f64 {
         let pen = &self.pen;
         let mut x = 6.0;
         for workspace in &self.scene.state.workspaces {
@@ -168,10 +172,49 @@ impl Bar<'_> {
             hits.push(Hit { left: x, right: right + 1.0, target });
             x = right + 1.0;
         }
+        x
     }
 
-    /// Mitt på skärmen, men viker undan för modulerna när det är trångt.
-    fn clock(&self, limit: f64, hits: &mut Vec<Hit>) {
+    /// Fyller luften mellan skrivborden och klockan. Ingen annan flyttar sig för agenternas skull,
+    /// så när det är trångt är det de som får stå tillbaka.
+    fn agents(&self, start: f64, limit: f64, hits: &mut Vec<Hit>) {
+        let pen = &self.pen;
+        let left = start + 6.0;
+        let width_of = |parts: &[(Text, Color)]| {
+            1.0 + 14.0 + parts.iter().map(|(text, _)| text.width).sum::<f64>() + 14.0
+        };
+        let fits = |parts: &Vec<_>| left + width_of(parts) <= limit;
+        let Some(parts) = self.agent_texts().into_iter().find(fits) else { return };
+        let right = left + width_of(&parts);
+        pen.fill(theme::SURFACE0, 1.0);
+        pen.rect(left, AIR, pen.snap(left) + pen.thickness(1.0), FLOOR);
+        let mut x = left + 15.0;
+        for (text, color) in &parts {
+            pen.draw(text, x, *color);
+            x += text.width;
+        }
+        hits.push(Hit { left, right, target: Target::Agents });
+    }
+
+    /// Det som helst ska stå, och sedan allt kortare. Roboten ensam säger ändå om någon väntar.
+    fn agent_texts(&self) -> Vec<Vec<(Text, Color)>> {
+        let Some(agents) = self.scene.state.agents else { return Vec::new() };
+        let pen = &self.pen;
+        let robot = || (pen.icon(ROBOT), agents.color());
+        let working =
+            (agents.working > 0).then(|| (pen.text(&format!(" {}", agents.working), false), theme::LAVENDER));
+        let waiting = || {
+            (agents.waiting > 0).then(|| (pen.text(&format!("  ? {}", agents.waiting), true), theme::YELLOW))
+        };
+        vec![
+            [Some(robot()), working, waiting()].into_iter().flatten().collect(),
+            [Some(robot()), waiting()].into_iter().flatten().collect(),
+            vec![robot()],
+        ]
+    }
+
+    /// Mitt på skärmen, men viker undan för modulerna när det är trångt. Svarar var den börjar.
+    fn clock(&self, limit: f64, hits: &mut Vec<Hit>) -> f64 {
         let pen = &self.pen;
         let date = pen.text(&self.scene.now.format("%Y-%m-%d").to_string(), false);
         let time = pen.text(&self.scene.now.format("%H:%M").to_string(), true);
@@ -180,6 +223,7 @@ impl Bar<'_> {
         pen.draw(&date, left + 14.0, theme::SUBTEXT0);
         pen.draw(&time, left + 14.0 + date.width + 12.0, theme::LAVENDER);
         hits.push(Hit { left, right: left + width, target: Target::Clock });
+        left
     }
 
     /// Bredden inklusive strecket till vänster. Noll när modulen inte visas.
@@ -396,6 +440,7 @@ impl Bar<'_> {
     }
 }
 
+const ROBOT: &str = "\u{f06a9}";
 const BLUETOOTH: &str = "\u{f294}";
 const EJECT: &str = "\u{f01ea}";
 
@@ -571,7 +616,9 @@ pub fn whole_step(scale: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{Audio, Bluetooth, Gpu, Holder, Queue, System, Temperature, Update, Usage, Workspace};
+    use crate::state::{
+        Agents, Audio, Bluetooth, Gpu, Holder, Queue, System, Temperature, Update, Usage, Workspace,
+    };
     use cairo::{Format, ImageSurface};
     use chrono::NaiveDate;
 
@@ -668,6 +715,95 @@ mod tests {
         // Den står kvar medan den är tryckt, så att den inte hoppar undan under pekaren.
         state.unloading = true;
         assert_eq!(place(&draw_with(&config, &state, 3072.0, 1.25).0, &Target::Unload), button);
+    }
+
+    /// Alla lägen som ser olika ut, och vilka färger de ska ha.
+    fn agent_scenes() -> Vec<(Agents, Vec<Color>)> {
+        let none = Agents::default();
+        vec![
+            (none, vec![theme::SURFACE2]),
+            (Agents { subagents: 2, done: 1, failed: 1, ..none }, vec![theme::SURFACE2]),
+            (Agents { working: 3, ..none }, vec![theme::LAVENDER]),
+            (Agents { working: 3, waiting: 1, ..none }, vec![theme::LAVENDER, theme::YELLOW]),
+            (Agents { waiting: 2, ..none }, vec![theme::YELLOW]),
+        ]
+    }
+
+    /// Bilden mellan två logiska kolumner.
+    fn columns(data: &[u8], width: f64, scale: f64, (left, right): (f64, f64)) -> Vec<Vec<[u8; 4]>> {
+        let pixel = |v: f64| (v * scale).round() as usize;
+        data.chunks((width * scale) as usize * 4)
+            .map(|row| {
+                let part = &row[pixel(left) * 4..(pixel(right) * 4).min(row.len())];
+                part.chunks(4).map(|p| p.try_into().unwrap()).collect()
+            })
+            .collect()
+    }
+
+    fn has(pixels: &[Vec<[u8; 4]>], color: Color) -> bool {
+        let [blue, green, red, _] = color.0.to_le_bytes();
+        pixels.iter().flatten().any(|pixel| *pixel == [blue, green, red, 255])
+    }
+
+    #[test]
+    fn agents_show_their_state_and_nobody_else_moves() {
+        for scale in [1.25, 2.5] {
+            let mut state = state(3);
+            let (plain, before) = draw(&state, 3072.0, scale);
+            assert!(!plain.iter().any(|hit| hit.target == Target::Agents));
+            let end = plain.iter().find(|hit| hit.target == Target::Workspace(3)).unwrap().right;
+            for (agents, colors) in agent_scenes() {
+                state.agents = Some(agents);
+                let (mut hits, data) = draw(&state, 3072.0, scale);
+                let (left, right) = place(&hits, &Target::Agents);
+                assert!(end < left && right < place(&hits, &Target::Clock).0);
+                hits.retain(|hit| hit.target != Target::Agents);
+                assert_eq!(hits, plain);
+                for part in [(0.0, left), (right, 3072.0)] {
+                    assert!(
+                        columns(&data, 3072.0, scale, part) == columns(&before, 3072.0, scale, part),
+                        "{agents:?} ritar utanför sin plats"
+                    );
+                }
+                let pixels = columns(&data, 3072.0, scale, (left, right));
+                for color in [theme::SURFACE2, theme::LAVENDER, theme::YELLOW] {
+                    assert_eq!(has(&pixels, color), colors.contains(&color), "{agents:?} {color:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agents_give_way_to_the_clock_when_it_is_narrow() {
+        let mut state = state(3);
+        state.agents = Some(Agents { working: 3, waiting: 1, ..Agents::default() });
+        let mut widths = Vec::new();
+        for width in (1200..2400).rev().step_by(5).map(f64::from) {
+            let (hits, _) = draw(&state, width, 1.25);
+            let clock = place(&hits, &Target::Clock).0;
+            let Some(hit) = hits.iter().find(|hit| hit.target == Target::Agents) else {
+                widths.push(0);
+                continue;
+            };
+            assert!(place(&hits, &Target::Workspace(3)).1 <= hit.left && hit.right <= clock, "{width}");
+            widths.push((hit.right - hit.left) as i32);
+        }
+        // Allt, utan antalet som arbetar, bara roboten, och till sist ingenting.
+        assert!(widths.is_sorted_by(|a, b| a >= b), "{widths:?}");
+        widths.dedup();
+        assert_eq!((widths.len(), widths.last()), (4, Some(&0)), "{widths:?}");
+    }
+
+    #[test]
+    fn absurd_numbers_stay_in_their_place() {
+        let mut state = state(3);
+        state.agents = Some(Agents { working: u32::MAX, waiting: u32::MAX, ..Agents::default() });
+        for width in [1280.0, 1920.0, 3072.0] {
+            let (hits, _) = draw(&state, width, 1.25);
+            if let Some(hit) = hits.iter().find(|hit| hit.target == Target::Agents) {
+                assert!(hit.right <= place(&hits, &Target::Clock).0);
+            }
+        }
     }
 
     #[test]

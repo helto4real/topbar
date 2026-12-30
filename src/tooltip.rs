@@ -3,7 +3,7 @@
 use crate::{
     config::Config,
     render::Target,
-    state::{Bluetooth, Holder, Kind, Meter, Queue, State},
+    state::{Agents, Bluetooth, Holder, Kind, Meter, Queue, State},
     theme::{self, Color},
 };
 use chrono::{Datelike, NaiveDate};
@@ -21,6 +21,7 @@ pub fn markup(target: &Target, state: &State, config: &Config, today: NaiveDate)
     let percent = |meter| state.percent(meter).map(|v| format!("{v}%"));
     Some(match target {
         Target::Workspace(_) => return None,
+        Target::Agents => agents(state.agents?, !config.commands.agents.trim().is_empty()),
         Target::Clock => calendar(today),
         Target::Queue => queue(&state.queue),
         Target::Unload => match state.unload_blocked() {
@@ -72,6 +73,28 @@ fn bluetooth(state: &State, config: &Config) -> Option<String> {
 fn clock(seconds: u64) -> String {
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
+}
+
+fn agents(agents: Agents, has_click: bool) -> String {
+    let mut rows = vec![
+        (agents.waiting, "waiting for you", theme::YELLOW),
+        (agents.working, "working", theme::LAVENDER),
+        (agents.subagents, "subagents working", theme::SUBTEXT0),
+        (agents.done, "done, not seen yet", theme::GREEN),
+        (agents.failed, "failed, not seen yet", theme::RED),
+    ];
+    rows.retain(|(count, ..)| *count > 0);
+    let Some(most) = rows.iter().map(|(count, ..)| *count).max() else {
+        return "No agent is working".into();
+    };
+    let digits = most.to_string().len().max(2);
+    let mut lines: Vec<_> =
+        rows.iter().map(|(count, what, color)| span(&format!("{count:>digits$}  {what}"), *color)).collect();
+    if agents.waiting > 0 && has_click {
+        lines.push(String::new());
+        lines.push(span("Click to go to the one that has waited longest", theme::SUBTEXT0));
+    }
+    lines.join("\n")
 }
 
 fn queue(queue: &Queue) -> String {
@@ -174,6 +197,32 @@ mod tests {
         config.commands.bluetooth = "x".into();
         config.bluetooth.device = "OpenRun Pro 2".into();
         assert!(bluetooth(&state, &config).unwrap().ends_with("Vänsterklick: anslut OpenRun Pro 2"));
+    }
+
+    #[test]
+    fn agents_are_listed_only_where_there_are_some() {
+        let some = Agents { waiting: 1, working: 3, subagents: 4, done: 1, failed: 0 };
+        let rows = " 1  waiting for you\n 3  working\n 4  subagents working\n 1  done, not seen yet";
+        let click = "\n\nClick to go to the one that has waited longest";
+        assert_eq!(plain(&agents(some, true)), format!("{rows}{click}"));
+        assert_eq!(plain(&agents(some, false)), rows);
+        let failed = Agents { working: 120, failed: 2, ..Agents::default() };
+        assert_eq!(plain(&agents(failed, true)), "120  working\n  2  failed, not seen yet");
+        assert_eq!(plain(&agents(Agents::default(), true)), "No agent is working");
+    }
+
+    #[test]
+    fn agents_have_a_tooltip_only_when_ttymux_runs() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let mut state =
+            State { agents: Some(Agents { waiting: 1, ..Agents::default() }), ..State::default() };
+        let mut config = Config::default();
+        let text = |state: &State, config: &Config| markup(&Target::Agents, state, config, today);
+        assert!(text(&state, &config).unwrap().contains("Click to go"));
+        config.commands.agents = " ".into();
+        assert!(!text(&state, &config).unwrap().contains("Click to go"));
+        state.agents = None;
+        assert_eq!(text(&state, &config), None);
     }
 
     #[test]

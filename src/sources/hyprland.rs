@@ -81,6 +81,11 @@ struct RawMonitor {
 struct RawClient {
     address: String,
     workspace: RawWorkspace,
+    #[serde(default)]
+    pid: i64,
+    /// Noll är fönstret som har fokus, ett det som hade det förut.
+    #[serde(default, rename = "focusHistoryID")]
+    last_used: i64,
 }
 
 impl RawClient {
@@ -128,10 +133,28 @@ fn arrange(raw: Vec<RawWorkspace>, active: Option<i64>, urgent: &HashSet<i64>) -
 pub fn focus_workspace(workspace: &Workspace) -> io::Result<()> {
     let target = if workspace.id > 0 { workspace.id.to_string() } else { format!("name:{}", workspace.name) };
     let lua = if workspace.id > 0 { target.clone() } else { lua_string(&target) };
-    if request(&format!("dispatch hl.dsp.focus({{ workspace = {lua} }})"))?.trim() == "ok" {
+    focus(&format!("workspace = {lua}"), &format!("workspace {target}"))
+}
+
+/// Ger fokus åt fönstret som processen har, och tar fram skrivbordet det ligger på.
+pub fn focus_window(pid: u32) -> io::Result<()> {
+    let clients = clients()?;
+    let window = window_of(&clients, pid)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no window has pid {pid}")))?;
+    let target = format!("address:0x{}", window.address());
+    focus(&format!("window = {}", lua_string(&target)), &format!("focuswindow {target}"))
+}
+
+/// Har processen flera fönster är det senast använda bäst.
+fn window_of(clients: &[RawClient], pid: u32) -> Option<&RawClient> {
+    clients.iter().filter(|client| client.pid == i64::from(pid)).min_by_key(|client| client.last_used)
+}
+
+fn focus(lua: &str, old: &str) -> io::Result<()> {
+    if request(&format!("dispatch hl.dsp.focus({{ {lua} }})"))?.trim() == "ok" {
         return Ok(());
     }
-    match request(&format!("dispatch workspace {target}"))?.trim() {
+    match request(&format!("dispatch {old}"))?.trim() {
         "ok" => Ok(()),
         answer => Err(io::Error::other(answer.to_owned())),
     }
@@ -183,6 +206,8 @@ mod tests {
             [RawClient {
                 address: "0xabc".into(),
                 workspace: RawWorkspace { id: workspace, name: "".into() },
+                pid: 7,
+                last_used: 0,
             }]
         };
         let mut calling = HashSet::from(["abc".to_owned()]);
@@ -193,6 +218,25 @@ mod tests {
         assert_eq!(still_calling(&mut calling, &window(4), Some(1)), HashSet::new());
         let list = arrange(raw(&[(1, "DEV"), (3, "CHAT")]), Some(1), &HashSet::from([3]));
         assert_eq!([list[0].urgent, list[1].urgent], [false, true]);
+    }
+
+    #[test]
+    fn finds_the_window_of_a_process() {
+        // Fälten som inte används, och ett fönster där de som används saknas.
+        let clients: Vec<RawClient> = serde_json::from_str(
+            r#"[
+                {"address": "0xa", "workspace": {"id": 1, "name": "DEV"}, "pid": 40, "focusHistoryID": 0},
+                {"address": "0xb", "workspace": {"id": 2, "name": "WWW"}, "pid": 41, "focusHistoryID": 3},
+                {"address": "0xc", "workspace": {"id": 3, "name": "CHAT"}, "pid": 41, "focusHistoryID": 2},
+                {"address": "0xd", "workspace": {"id": 3, "name": "CHAT"}, "pid": -1, "class": "x"},
+                {"address": "0xe", "workspace": {"id": 3, "name": "CHAT"}}
+            ]"#,
+        )
+        .unwrap();
+        let address = |pid| window_of(&clients, pid).map(RawClient::address);
+        assert_eq!(address(40), Some("a"));
+        assert_eq!(address(41), Some("c"));
+        assert_eq!([address(4), address(u32::MAX)], [None, None]);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use crate::{
     command,
     config::{Commands, Config},
     render::{self, HEIGHT, Hit, Scene, TOOLTIP_GAP, Target, Tooltip, target_at, whole_step},
-    sources::{self, hyprland, system::DiskPath},
+    sources::{self, agents, hyprland, system::DiskPath},
     state::{Meter, State, Update},
     tooltip,
 };
@@ -158,6 +158,10 @@ struct App {
     config: Config,
     config_path: PathBuf,
     disk: DiskPath,
+    /// Når källan som räknar agenter.
+    agents: agents::Control,
+    /// Senaste klicket på roboten.
+    visit: Option<agents::Visit>,
     state: State,
 
     bars: Vec<Bar>,
@@ -208,11 +212,14 @@ pub fn run(config_path: PathBuf) -> Result<()> {
 
     let shm = Shm::bind(&globals, &qh)?;
     let disk = Arc::new(Mutex::new(config.disk.path.clone()));
+    let (agents, counting) = agents::source(&config.agents.command)?;
     let (updates, inbox) = channel::channel();
     let mut app = App {
         config,
         config_path,
         disk: Arc::clone(&disk),
+        agents,
+        visit: None,
         state: State::default(),
         bars: Vec::new(),
         hidden: false,
@@ -244,7 +251,7 @@ pub fn run(config_path: PathBuf) -> Result<()> {
             app.redraw();
         }
     })?;
-    sources::start(&updates, disk)?;
+    sources::start(&updates, disk, counting)?;
 
     // Skärmar och möss dyker upp som händelser, även de som redan finns.
     WaylandSource::new(conn, queue).insert(handle)?;
@@ -265,6 +272,10 @@ impl App {
         match Config::load(&self.config_path) {
             Ok(config) => {
                 self.disk.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&config.disk.path);
+                self.agents.set(&config.agents.command);
+                if config.commands.agents != self.config.commands.agents {
+                    self.visit = None;
+                }
                 self.config = config;
                 self.redraw();
             }
@@ -469,7 +480,7 @@ impl App {
         match target {
             Target::Workspace(_) => true,
             Target::Unload => self.state.unload_blocked().is_none(),
-            _ => !click_command(target, &self.config.commands).is_empty(),
+            _ => !click_command(target, &self.config.commands).trim().is_empty(),
         }
     }
 
@@ -483,8 +494,20 @@ impl App {
                 }
             }
             Target::Unload => self.unload(),
+            Target::Agents => self.visit(),
             _ => command::run(click_command(&target, &self.config.commands)),
         }
+    }
+
+    /// Går till agenten som har väntat längst. Ett klick till medan det pågår gör ingenting.
+    fn visit(&mut self) {
+        let line = &self.config.commands.agents;
+        if line.trim().is_empty() || self.visit.as_ref().is_some_and(|visit| !visit.is_over()) {
+            return;
+        }
+        self.visit = agents::Visit::start(line, hyprland::focus_window)
+            .inspect_err(|e| eprintln!("topbar: could not go to the agent: {e}"))
+            .ok();
     }
 
     fn unload(&mut self) {
@@ -637,6 +660,7 @@ fn click_command<'a>(target: &Target, commands: &'a Commands) -> &'a str {
         Target::Meter(Meter::Vram) => &commands.vram,
         Target::Bluetooth => &commands.bluetooth,
         Target::Unload => &commands.unload,
+        Target::Agents => &commands.agents,
         Target::Meter(Meter::Disk | Meter::Temperature | Meter::Memory)
         | Target::Workspace(_)
         | Target::Clock
@@ -1005,5 +1029,10 @@ mod tests {
         assert!(command(Target::Meter(Meter::Vram)).contains("nvtop"));
         assert_eq!(command(Target::Bluetooth), "bt");
         assert_eq!(command(Target::Meter(Meter::Memory)), "");
+    }
+
+    #[test]
+    fn the_robot_can_be_clicked() {
+        assert_eq!(click_command(&Target::Agents, &Commands::default()), "ttymux ctl next-agent");
     }
 }

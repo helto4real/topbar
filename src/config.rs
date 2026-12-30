@@ -18,6 +18,7 @@ pub struct Config {
     pub limits: Limits,
     pub disk: Disk,
     pub bluetooth: Bluetooth,
+    pub agents: Agents,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -32,6 +33,8 @@ pub struct Commands {
     pub bluetooth: String,
     /// Frigör GPU:n. Utan den visas ingen knapp.
     pub unload: String,
+    /// Går till agenten som har väntat längst och skriver fönstrets process-id.
+    pub agents: String,
 }
 
 /// Gult och rött läge i procent, för temperaturen i grader.
@@ -60,6 +63,13 @@ pub struct Bluetooth {
     pub device: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Agents {
+    /// Skriver en rad JSON varje gång antalet agenter ändras. Tom stänger av modulen.
+    pub command: String,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -69,6 +79,7 @@ impl Default for Config {
             limits: Limits::default(),
             disk: Disk::default(),
             bluetooth: Bluetooth::default(),
+            agents: Agents::default(),
         }
     }
 }
@@ -96,6 +107,7 @@ impl Default for Commands {
             vram: "ghostty -e nvtop".into(),
             bluetooth: String::new(),
             unload: String::new(),
+            agents: "ttymux ctl next-agent".into(),
         }
     }
 }
@@ -116,6 +128,12 @@ impl Default for Limits {
 impl Default for Disk {
     fn default() -> Self {
         Self { path: "/".into() }
+    }
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self { command: "ttymux ctl agents --follow".into() }
     }
 }
 
@@ -168,6 +186,15 @@ mod tests {
     }
 
     #[test]
+    fn agents_come_from_ttymux_and_can_be_turned_off() {
+        let config = Config::default();
+        assert_eq!(config.agents.command, "ttymux ctl agents --follow");
+        assert_eq!(config.commands.agents, "ttymux ctl next-agent");
+        let off: Config = toml::from_str("[agents]\ncommand = \"\"\n[commands]\nagents = \"\"").unwrap();
+        assert_eq!((off.agents.command.as_str(), off.commands.agents.as_str()), ("", ""));
+    }
+
+    #[test]
     fn renaming_one_workspace_keeps_the_others() {
         let config: Config = toml::from_str("[workspaces]\n2 = \"webben\"").unwrap();
         assert_eq!([config.label(2, "WWW"), config.label(3, "CHAT")], ["webben", "chat"]);
@@ -183,6 +210,8 @@ mod tests {
         let example = Config::load(Path::new("config.example.toml")).unwrap();
         assert_eq!(example.limits, Limits::default());
         assert_eq!(example.commands.volume, Commands::default().volume);
+        assert_eq!(example.commands.agents, Commands::default().agents);
+        assert_eq!(example.agents, Agents::default());
     }
 
     #[test]
